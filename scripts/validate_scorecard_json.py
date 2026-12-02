@@ -31,6 +31,8 @@ CHECKS = frozenset(
         "Maintained",
     }
 )
+
+
 # The full upstream JSON includes all 18 checks, regardless of SARIF policy.
 class _Reviewed(dict):
     """The reviewed upstream builds, and nothing else."""
@@ -41,7 +43,9 @@ class _Reviewed(dict):
     }
 
     def __init__(self):
-        super().__init__(version="v5.7.0", commit="d7552fb3cdc05e9f6426177d3328887304fce554")
+        super().__init__(
+            version="v5.7.0", commit="d7552fb3cdc05e9f6426177d3328887304fce554"
+        )
 
     def __eq__(self, other):
         if isinstance(other, dict):
