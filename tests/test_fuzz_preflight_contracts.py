@@ -174,8 +174,9 @@ class FuzzSafetyContracts(unittest.TestCase):
             ("versioning", None),
             ("fuzzing", {"toolkit_ref": "main"}),
         ):
+            config = {**policy(), key: value}
             with self.subTest(key=key), self.assertRaises(ValueError):
-                fuzz.configuration({**policy(), key: value})
+                fuzz.configuration(config)
 
     def test_manifest_rejects_escape_unbounded_commands_and_duplicate_targets(self):
         with tempfile.TemporaryDirectory() as temp:

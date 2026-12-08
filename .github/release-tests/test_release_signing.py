@@ -68,11 +68,12 @@ class ReleaseSignatureTests(unittest.TestCase):
             repo = "example/project"
             def api(self, *_args, **_kwargs):
                 raise AssertionError("Publication must not write before authentication")
+        publisher = NoWrites()
         with chdir(self.root), patch.object(release_control, "RELEASE_SIGNATURES_REQUIRED", True):
             with patch.object(signing, "verify", side_effect=ValueError("invalid signature")) as verify:
                 with self.assertRaisesRegex(ValueError, "invalid signature"):
                     release_control._publish_prepared(
-                        NoWrites(), "v1.2.3", self.sha, self.assets, False, "notes")
+                        publisher, "v1.2.3", self.sha, self.assets, False, "notes")
                 verify.assert_called_once_with(self.assets, self.policy, self.sha)
 
     def test_required_signature_cannot_be_disabled_by_missing_or_changed_policy(self):
