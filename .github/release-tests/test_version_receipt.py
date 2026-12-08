@@ -371,5 +371,34 @@ class RequiredBuildReceiptsTests(unittest.TestCase):
                 version_receipt.verify_required_build_receipts(
                     [], {"versioning": {"required_build_receipts": names}})
 
+    def test_receipt_file_stays_flat_inside_its_directory(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            receipts, outside = root / "receipts", root / "outside"
+            receipts.mkdir()
+            outside.mkdir()
+            (receipts / "release-inputs-linux.json").write_bytes(b"{}")
+            (outside / "release-inputs-linux.json").write_bytes(b'{"outside":1}')
+            (receipts / "release-inputs-linked.json").symlink_to(
+                outside / "release-inputs-linux.json")
+            os.link(outside / "release-inputs-linux.json", receipts / "release-inputs-hard.json")
+            self.assertEqual(
+                version_receipt.receipt_file(receipts, "release-inputs-linux.json"),
+                (receipts / "release-inputs-linux.json").resolve(),
+            )
+            for name in (
+                "../outside/release-inputs-linux.json",
+                "release-inputs-sub/linux.json",
+                "release-inputs-linked.json",
+                "release-inputs-hard.json",
+                "release-inputs-missing.json",
+            ):
+                with self.subTest(name=name), self.assertRaises(ValueError):
+                    version_receipt.receipt_file(receipts, name)
+            self.assertEqual(
+                (outside / "release-inputs-linux.json").read_bytes(), b'{"outside":1}'
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

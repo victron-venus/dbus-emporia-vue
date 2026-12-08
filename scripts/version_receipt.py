@@ -32,6 +32,20 @@ else:
 
 DETACHED_PROVENANCE_REQUIRED = False
 MAX_RECEIPT_BYTES = 2_000_000
+RECEIPT_NAME = re.compile(r"release-inputs-[A-Za-z0-9._-]+\.json")
+
+
+def receipt_file(directory: Path, name: str) -> Path:
+    """Open one receipt only from a resolved directory and a flat safe name."""
+    root = directory.resolve(strict=True)
+    if RECEIPT_NAME.fullmatch(name) is None or Path(name).name != name:
+        raise ValueError("Unsafe build receipt name")
+    path = root / name
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("Build receipt must be a regular file")
+    if path.resolve(strict=True).parent != root or path.stat().st_nlink != 1:
+        raise ValueError("Build receipt must stay inside the receipt directory")
+    return path
 
 
 def producer_identity(
@@ -59,7 +73,7 @@ def current_producer(source_sha: str) -> dict[str, object] | None:
     if os.environ.get("GITHUB_ACTIONS") != "true":
         return None
     values = [os.environ.get(name, "") for name in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")]
-    if any(not re.fullmatch(r"[1-9][0-9]*", value) for value in values):
+    if any(not re.fullmatch(r"[1-9]\d*", value) for value in values):
         raise ValueError("Missing or invalid Actions package producer identity")
     return producer_identity(
         os.environ.get("GITHUB_REPOSITORY", ""), int(values[0]), int(values[1]), source_sha
@@ -161,9 +175,9 @@ def create_receipt(
         raise ValueError("Build input evidence digest mismatch")
     if assets.is_symlink() or not assets.is_dir():
         raise ValueError("Assets must be a regular directory")
-    if output.parent.resolve() != assets.resolve() or not re.fullmatch(
-        r"release-inputs-[A-Za-z0-9._-]+\.json", output.name
-    ):
+    if output.parent.resolve() != assets.resolve() or RECEIPT_NAME.fullmatch(
+        output.name
+    ) is None:
         raise ValueError("Receipt must have a unique release-inputs-TARGET.json name")
     packages = receipt_packages(assets)
     result: dict[str, object] = {
@@ -279,16 +293,14 @@ def verify_receipts(
     """Require exactly one plan-bound build receipt for every staged payload."""
     expected = {cast(str, entry["name"]): entry for entry in payloads}
     receipts = {
-        name
-        for name in expected
-        if re.fullmatch(r"release-inputs-[A-Za-z0-9._-]+\.json", name)
+        name for name in expected if RECEIPT_NAME.fullmatch(name) is not None
     }
     if not receipts:
         raise ValueError("Versioned release has no build receipts")
     covered: set[str] = set()
     results: list[dict[str, object]] = []
     for name in sorted(receipts):
-        with (directory / name).open("rb") as stream:
+        with receipt_file(directory, name).open("rb") as stream:
             raw = stream.read(MAX_RECEIPT_BYTES + 1)
         if len(raw) > MAX_RECEIPT_BYTES:
             raise ValueError("Oversized build receipt")

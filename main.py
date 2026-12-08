@@ -397,7 +397,7 @@ class HaWebSocketClient:
             while True:
                 message = json.loads(await self.websocket.recv())
                 if message.get("type") == "event":
-                    await self.handle_message(json.dumps(message))
+                    self.handle_message(json.dumps(message))
                     trigger = message.get("event", {}).get("variables", {}).get("trigger", {})
                     entity_id = trigger.get("entity_id")
                     if entity_id in self.channel_map:
@@ -437,7 +437,7 @@ class HaWebSocketClient:
         refresh = asyncio.create_task(self.refresh_channels())
         try:
             async for message in self.websocket:
-                await self.handle_message(message)
+                self.handle_message(message)
         except ConnectionClosed:
             logger.warning("Home Assistant WebSocket connection closed")
         finally:
@@ -538,7 +538,7 @@ class HaWebSocketClient:
         if not self._rest_closed and revision == self._event_revisions[entity_id]:
             service.update_entity(entity or {})
 
-    async def handle_message(self, message):
+    def handle_message(self, message):
         try:
             data = json.loads(message)
             if data.get("type") != "event":
@@ -924,7 +924,7 @@ async def main():
         direct = emporia_config(config)
         ha_policy = ha_settings(config) if not direct else {}
     except ValueError as exc:
-        logger.error("Invalid source configuration: %s", exc)
+        logger.exception("Invalid source configuration: %s", exc)
         return
 
     if not direct and (not ha_token or ha_token == "YOUR_LONG_LIVED_ACCESS_TOKEN"):

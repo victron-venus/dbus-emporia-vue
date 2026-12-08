@@ -126,9 +126,10 @@ class ReadbackTests(unittest.TestCase):
                 with self.assertRaisesRegex(rc.ReleaseError, 'Invalid create readback path'):
                     self.reader.json(route)
                 call.assert_not_called()
+        client = rc.GitHub(REPO)
         with patch.object(rc.subprocess, 'run') as call:
             with self.assertRaises(rc.ReleaseError):
-                rc.GitHub(REPO).api('actions/runs/7/attempts/2')
+                client.api('actions/runs/7/attempts/2')
             call.assert_not_called()
 
     def test_attempt_read_keeps_shared_deadline_calls_and_byte_budget(self):

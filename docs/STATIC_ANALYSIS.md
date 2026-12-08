@@ -44,6 +44,26 @@ These conclusions do not establish the safety of every release-policy path,
 arbitrary imported code, hostile same-user filesystem changes, or external tools.
 Reassess the findings if the receivers or their construction change.
 
+## Local release CLI inputs: `pythonsecurity:S8707`
+
+Three findings track maintainer-supplied CLI paths into local file reads:
+`version_plan.main()` (`--plan`, `--policy`), `release_control.main()`
+(`--manifest`) and `version_receipt.verify_receipts()` (the staging directory).
+The flows are now confined in code rather than excepted. `version_plan._rooted_bytes()`
+rejects parent traversal, Git directories and paths that resolve outside the
+resolved checkout, then reads through the existing component-wise `_path()`
+checks. `release_control.read_manifest_input()` accepts only a regular,
+single-link file below the current working directory. `version_receipt.receipt_file()`
+requires a flat `release-inputs-*.json` name, rejects symlinks and hard links, and
+re-derives the receiver from the resolved directory. `release_fuzz.reviewed_argv()`
+rejects every command token outside a bounded literal argument pattern before the
+launcher runs.
+
+Regression coverage: `test_cli_inputs_must_stay_inside_the_resolved_checkout`,
+`test_cli_manifest_read_stays_inside_the_working_directory`,
+`test_receipt_file_stays_flat_inside_its_directory` and
+`test_reviewed_commands_are_bounded_literal_argv`.
+
 ## Full local Bandit review — 2026-10-12
 
 The [dated review](evidence/bandit-review-2026-10-12.json) retains every finding

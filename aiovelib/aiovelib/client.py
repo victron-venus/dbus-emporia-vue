@@ -15,6 +15,10 @@ BUS_DAEMON_PATH = "/org/freedesktop/DBus"
 IFACE = "com.victronenergy.BusItem"
 SIGNAL = MessageType.SIGNAL # for performance
 
+# The __main__ demo refers to one literal example service and item path.
+EXAMPLE_SERVICE = "com.victronenergy.grid.example"
+EXAMPLE_ITEM = "/Double"
+
 def servicetype(busname):
 	return ".".join(busname.split(".")[:3])
 
@@ -273,30 +277,26 @@ class Monitor(object):
 		return services
 
 
+	def _deliver_update(self, service, updated):
+		"""Notify listeners only when a signal actually changed an item."""
+		if updated:
+			self.items_changed(service, updated)
+
 	def handle_message(self, msg):
 		if msg.message_type != SIGNAL:
 			return False # only signals handled below
 
-		if msg.member == "ItemsChanged":
-			try:
-				service = self._services[msg.sender]
-			except KeyError:
-				pass # no such service
-			else:
-				updated = service.update_items(msg.body[0])
-				if updated:
-					self.items_changed(service, updated)
-		elif msg.member == "PropertiesChanged":
-			try:
-				service = self._services[msg.sender]
-			except KeyError:
-				pass # no such service
-			else:
-				updated = service.update_items({ msg.path: msg.body[0] })
-				if updated:
-					self.items_changed(service, updated)
-		elif msg.member == "NameOwnerChanged":
+		if msg.member == "NameOwnerChanged":
 			return self.name_owner_changed(*msg.body)
+
+		service = self._services.get(msg.sender)
+		if service is None:
+			return None # no such service
+		if msg.member == "ItemsChanged":
+			self._deliver_update(service, service.update_items(msg.body[0]))
+		elif msg.member == "PropertiesChanged":
+			self._deliver_update(service, service.update_items({ msg.path: msg.body[0] }))
+		return None
 
 	def name_owner_changed(self, name, old, new):
 		asyncio.get_running_loop().create_task(self._name_owner_changed(name, old, new))
@@ -470,7 +470,7 @@ if __name__ == "__main__":
 
 	class GridService(Service, ServiceHandler):
 		servicetype = "com.victronenergy.grid"
-		paths = { "/Int", "/Double", "/Text" }
+		paths = { "/Int", EXAMPLE_ITEM, "/Text" }
 
 	class SettingsService(Service, ServiceHandler):
 		servicetype = "com.victronenergy.settings"
@@ -481,12 +481,12 @@ if __name__ == "__main__":
 		monitor = await MyMonitor.create(bus)
 
 		await asyncio.sleep(2)
-		monitor.set_value_async("com.victronenergy.grid.example", "/Double", 55.1)
-		monitor.set_value_async("com.victronenergy.grid.example", "/Int", 44)
-		monitor.set_value_async("com.victronenergy.grid.example", "/Text", "Modified by me!")
+		monitor.set_value_async(EXAMPLE_SERVICE, EXAMPLE_ITEM, 55.1)
+		monitor.set_value_async(EXAMPLE_SERVICE, "/Int", 44)
+		monitor.set_value_async(EXAMPLE_SERVICE, "/Text", "Modified by me!")
 
-		print ("/Nothing seen:", monitor.seen("com.victronenergy.grid.example", "/Nothing"))
-		print ("/Double seen:", monitor.seen("com.victronenergy.grid.example", "/Double"))
+		print ("/Nothing seen:", monitor.seen(EXAMPLE_SERVICE, "/Nothing"))
+		print ("/Double seen:", monitor.seen(EXAMPLE_SERVICE, EXAMPLE_ITEM))
 
 		await bus.wait_for_disconnect()
 
