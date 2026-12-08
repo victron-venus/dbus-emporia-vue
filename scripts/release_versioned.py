@@ -726,6 +726,26 @@ def _accepted_stable_rc(
     return candidate, parent
 
 
+def _write_publication_manifest(
+    stage: Path,
+    manifest: dict[str, object],
+    parent: dict[str, object] | None,
+    policy: dict[str, object],
+    channel: str,
+    validation_receipts: list[dict[str, object]],
+) -> bytes:
+    """Add conditional provenance, persist the manifest and return its bytes."""
+    if parent:
+        manifest["derived_from_rc"] = parent
+    selected_profile = rc.validation_profile(policy, channel)
+    if selected_profile is not None:
+        manifest["validation_profile"] = selected_profile
+    manifest.update(fuzz_manifest_fields(policy, channel, validation_receipts))
+    content = rc.json_bytes(manifest)
+    (stage / rc.MANIFEST).write_bytes(content)
+    return content
+
+
 # Keep the immutable evidence and final public mutation in the same operation.
 # pylint: disable-next=too-many-locals
 def publish_versioned(args: argparse.Namespace) -> dict[str, object]:
@@ -781,14 +801,9 @@ def publish_versioned(args: argparse.Namespace) -> dict[str, object]:
             ],
             "package_versions": package_versions,
         }
-        if parent:
-            manifest["derived_from_rc"] = parent
-        selected_profile = rc.validation_profile(policy, channel)
-        if selected_profile is not None:
-            manifest["validation_profile"] = selected_profile
-        manifest.update(fuzz_manifest_fields(policy, channel, validation_receipts))
-        content = rc.json_bytes(manifest)
-        (stage / rc.MANIFEST).write_bytes(content)
+        content = _write_publication_manifest(
+            stage, manifest, parent, policy, channel, validation_receipts
+        )
         # Recheck immediately before the first public release mutation.
         verify_reservation(gh, plan, cast(int, run["id"]), parent)
         if channel == "stable":
