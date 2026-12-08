@@ -314,21 +314,23 @@ class JobPaginationTests(unittest.TestCase):
     def test_failed_last_page_gate_still_blocks_publication(self):
         jobs = self.jobs()
         jobs[-1]["conclusion"] = "failure"
+        client, current = rc.GitHub(REPO), run()
         with patch.object(rc.subprocess, "run", return_value=self.response(jobs)):
             with self.assertRaisesRegex(rc.ReleaseError, "successful, completed Release gate"):
-                rc.validate_run(rc.GitHub(REPO), run(), {"default_branch": "main"}, SHA, 1, completed=True)
+                rc.validate_run(client, current, {"default_branch": "main"}, SHA, 1, completed=True)
 
     def test_later_page_failure_discards_partial_jobs_before_retry(self):
         failed = http_response(502)
         failed.stdout = http_response(stdout=b'{"total_count":94,"jobs":[{"id":999}]}').stdout + b"\n" + failed.stdout
+        client = rc.GitHub(REPO)
         for recover in (False, True):
             responses = [failed, self.response(self.jobs())] if recover else [failed] * 3
             with self.subTest(recover=recover), patch.object(rc.subprocess, "run", side_effect=responses) as command, patch.object(rc.time, "sleep"):
                 if recover:
-                    self.assertEqual(rc.GitHub(REPO).pages("actions/runs/17/attempts/1/jobs", "jobs"), self.jobs())
+                    self.assertEqual(client.pages("actions/runs/17/attempts/1/jobs", "jobs"), self.jobs())
                 else:
                     with self.assertRaises(rc.GitHubError):
-                        rc.GitHub(REPO).pages("actions/runs/17/attempts/1/jobs", "jobs")
+                        client.pages("actions/runs/17/attempts/1/jobs", "jobs")
                 self.assertEqual(command.call_count, len(responses))
                 self.assertTrue(all(call.args[0][-1].endswith("/jobs?per_page=20") for call in command.call_args_list))
 
@@ -1648,25 +1650,27 @@ class TransportTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="release-versioned-") as temp:
             asset = Path(temp) / "package.tar.gz"
             asset.write_bytes(b"package")
+            client = rc.GitHub(REPO)
             for release_id in (0, -1, True, "01", "42/assets?other=1", None):
                 with (
                     self.subTest(release_id=release_id),
                     patch.object(rc.subprocess, "run") as command,
                 ):
                     with self.assertRaises(rc.ReleaseError):
-                        rc.GitHub(REPO).upload(RC_TAG, asset, release_id=release_id)
+                        client.upload(RC_TAG, asset, release_id=release_id)
                     command.assert_not_called()
 
     def test_upload_timeout_is_not_retried_and_does_not_expose_output(self):
         with tempfile.TemporaryDirectory(prefix="release-versioned-") as temp:
             asset = Path(temp) / "package.tar.gz"
             asset.write_bytes(b"package")
+            client = rc.GitHub(REPO)
             timeout = subprocess.TimeoutExpired(
                 ["private-path"], 900, output=b"private-body"
             )
             with patch.object(rc.subprocess, "run", side_effect=timeout) as command:
                 with self.assertRaises(rc.GitHubError) as caught:
-                    rc.GitHub(REPO).upload(RC_TAG, asset, release_id=42)
+                    client.upload(RC_TAG, asset, release_id=42)
                 command.assert_called_once()
             self.assertNotIn("private", str(caught.exception))
             self.assertNotIn(temp, str(caught.exception))
@@ -1685,6 +1689,7 @@ class TransportTests(unittest.TestCase):
                 (201, {**expected, "size": 6}),
                 (201, {**expected, "size": True}),
             ]
+            client = rc.GitHub(REPO)
             for status, body in variants:
                 response = subprocess.CompletedProcess(
                     [],
@@ -1700,7 +1705,7 @@ class TransportTests(unittest.TestCase):
                     ) as command,
                 ):
                     with self.assertRaises(rc.ReleaseError):
-                        rc.GitHub(REPO).upload(RC_TAG, asset, release_id=42)
+                        client.upload(RC_TAG, asset, release_id=42)
                     command.assert_called_once()
 
     def test_upload_parse_failure_keeps_draft_and_reports_safe_asset_context(self):
@@ -1756,6 +1761,7 @@ class TransportTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="release-versioned-") as temp:
             asset = Path(temp) / "package.tar.gz"
             asset.write_bytes(b"package")
+            client = rc.GitHub(REPO)
             for stdout in (None, b"private response body", b"HTTP/2.0 201 Created\r\n"):
                 response = subprocess.CompletedProcess([], 0, stdout, b"")
                 with (
@@ -1765,7 +1771,7 @@ class TransportTests(unittest.TestCase):
                     ) as command,
                 ):
                     with self.assertRaises(rc.GitHubError) as error:
-                        rc.GitHub(REPO).upload(RC_TAG, asset, release_id=42)
+                        client.upload(RC_TAG, asset, release_id=42)
                     command.assert_called_once()
                     self.assertIn(f"upload {RC_TAG} {asset.name}", str(error.exception))
                     self.assertNotIn("private response body", str(error.exception))
@@ -1969,6 +1975,35 @@ class OfflineValidationTests(unittest.TestCase):
         raw = rc.json_bytes(invalid)
         with self.assertRaises(rc.ReleaseError):
             rc.validate_manifest(raw, REPO, RC_TAG)
+
+    def test_cli_manifest_read_stays_inside_the_working_directory(self):
+        """A verify-manifest path cannot reach a parent, Git or linked file."""
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            checkout, outside = root / "checkout", root / "outside.json"
+            checkout.mkdir()
+            outside.write_bytes(b"outside sentinel\n")
+            local = checkout / "manifest.json"
+            local.write_bytes(b'{"schema":1}')
+            previous = Path.cwd()
+            os.chdir(checkout)
+            try:
+                self.assertEqual(rc.read_manifest_input(Path("manifest.json")), b'{"schema":1}')
+                (checkout / "alias.json").symlink_to(outside)
+                os.link(outside, checkout / "hardlink.json")
+                for path in (
+                    Path("../outside.json"),
+                    outside,
+                    Path(".git/manifest.json"),
+                    Path("alias.json"),
+                    Path("hardlink.json"),
+                    Path("missing.json"),
+                ):
+                    with self.subTest(path=str(path)), self.assertRaises(rc.ReleaseError):
+                        rc.read_manifest_input(path)
+                self.assertEqual(outside.read_bytes(), b"outside sentinel\n")
+            finally:
+                os.chdir(previous)
 
     def test_empty_nested_symlink_reserved_and_colliding_assets_rejected(self):
         """Empty nested symlink reserved and colliding assets rejected."""
@@ -2209,6 +2244,7 @@ class ExecutingRunStatusTests(unittest.TestCase):
 
     def test_completed_run_never_waits_for_missing_or_pending_gate(self):
         """The propagation exception belongs only to the executing publisher."""
+        current = run()
         for snapshot in (
             [],
             [{**self.gh.jobs[0], "status": "queued", "conclusion": None}],
@@ -2218,7 +2254,7 @@ class ExecutingRunStatusTests(unittest.TestCase):
                 patch.object(self.gh, "pages", return_value=snapshot),
                 self.assertRaises(rc.ReleaseError),
             ):
-                rc.validate_run(self.gh, run(), self.gh.info, SHA, 1, completed=True)
+                rc.validate_run(self.gh, current, self.gh.info, SHA, 1, completed=True)
         self.sleep.assert_not_called()
 
     def test_duplicate_gate_on_later_page_is_not_a_propagation_delay(self):
