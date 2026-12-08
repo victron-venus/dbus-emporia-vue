@@ -2598,6 +2598,25 @@ def parser() -> argparse.ArgumentParser:
     return result
 
 
+def read_manifest_input(path: Path) -> bytes:
+    """Read a caller-selected manifest only from inside the working directory."""
+    root = Path.cwd().resolve(strict=True)
+    candidate = path if path.is_absolute() else root / path
+    if any(part == ".." or part.casefold() == ".git" for part in candidate.parts):
+        raise ReleaseError("Manifest path must not traverse parent or Git directories")
+    try:
+        resolved = candidate.resolve(strict=True)
+    except OSError as error:
+        raise ReleaseError("Manifest is unavailable") from error
+    if resolved == root or not resolved.is_relative_to(root) or not resolved.is_file():
+        raise ReleaseError("Manifest must be a regular file inside the working directory")
+    if candidate.is_symlink() or resolved.stat().st_nlink != 1:
+        raise ReleaseError("Manifest must not be linked")
+    if resolved.stat().st_size > 2_000_000:
+        raise ReleaseError("Manifest is unreasonably large")
+    return resolved.read_bytes()
+
+
 def main(argv: list[str] | None = None) -> int:
     """Execute one release command and report failures without retrying writes."""
     args = parser().parse_args(argv)
@@ -2611,7 +2630,9 @@ def main(argv: list[str] | None = None) -> int:
                 "sequence": next_sequence(GitHub(args.repo), args.version, args.channel)
             }
         else:
-            result = validate_manifest(args.manifest.read_bytes(), args.repo, args.rc)
+            result = validate_manifest(
+                read_manifest_input(args.manifest), args.repo, args.rc
+            )
         emit_result(result)
         return 0
     except (ReleaseError, OSError, KeyError, TypeError) as exc:

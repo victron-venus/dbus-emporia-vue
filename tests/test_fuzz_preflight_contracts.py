@@ -67,17 +67,17 @@ class FuzzSafetyContracts(unittest.TestCase):
                 "JDK_JAVA_OPTIONS": "--invalid-option",
                 "GH_TOKEN": "synthetic-test-value",
             }
-            code = (
-                "import json,os; print(json.dumps({k:os.environ.get(k) for k in "
-                + repr(list(environment))
-                + "}))"
+            probe = root / "probe.py"
+            probe.write_text(
+                "import json, os\n"
+                f"print(json.dumps({{k: os.environ.get(k) for k in {list(environment)!r}}}))\n"
             )
             output = root / "run.log"
             with (
                 patch.dict(os.environ, environment),
                 patch.object(fuzz.subprocess, "Popen", side_effect=namespace_stub),
             ):
-                result, _ = fuzz.execute([sys.executable, "-c", code], root, output, 20, True)
+                result, _ = fuzz.execute([sys.executable, "probe.py"], root, output, 20, True)
             self.assertEqual(result, 0)
             self.assertEqual(
                 json.loads(output.read_text()),
@@ -103,10 +103,11 @@ class FuzzSafetyContracts(unittest.TestCase):
                 # privileged Linux namespaces on a developer's macOS machine.
                 return real_popen(command[command.index("/usr/bin/env") :], **kwargs)
 
+            (root / "probe.py").write_text("import sys\nprint(sys.prefix)\n")
             output = root / "run.log"
             with patch.object(fuzz.subprocess, "Popen", side_effect=namespace_stub):
                 code, _ = fuzz.execute(
-                    [".fuzz-venv/bin/python", "-c", "import sys; print(sys.prefix)"],
+                    [".fuzz-venv/bin/python", "probe.py"],
                     root,
                     output,
                     20,
@@ -116,6 +117,24 @@ class FuzzSafetyContracts(unittest.TestCase):
             self.assertEqual(output.read_text().strip(), str(environment))
             self.assertIn("--net", commands[0])
             self.assertIn(f"--setuid={os.getuid()}", commands[0])
+
+    def test_reviewed_commands_are_bounded_literal_argv(self):
+        """Only bounded literal tokens may reach the process launcher."""
+        self.assertEqual(fuzz.reviewed_argv(["go", "test", "-run=^$"]), ["go", "test", "-run=^$"])
+        manifest = config()
+        reviewed = manifest["setup"] + [target["command"] for target in manifest["targets"]]
+        for command in reviewed:
+            self.assertEqual(fuzz.reviewed_argv(command), command)
+        for command in (
+            ["echo", "a b"],
+            ["sh", "-c", "x;y"],
+            ["x", "$(id)"],
+            ["x", "`id`"],
+            ["x", "a&b"],
+            [],
+        ):
+            with self.subTest(command=command), self.assertRaises(ValueError):
+                fuzz.reviewed_argv(command)
 
     def test_only_public_default_branch_rc_dispatch_is_accepted(self):
         event = {
