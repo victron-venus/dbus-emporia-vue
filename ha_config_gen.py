@@ -100,7 +100,7 @@ def main():
     if not ha_url or not ha_token:
         print("Please set HA_URL and HA_TOKEN environment variables.", file=sys.stderr)
         print("Example:", file=sys.stderr)
-        print('  export HA_URL="ws://192.168.1.50:8123/api/websocket"', file=sys.stderr)
+        print('  export HA_URL="ws://homeassistant.local:8123/api/websocket"', file=sys.stderr)
         print('  export HA_TOKEN="your_long_lived_access_token"', file=sys.stderr)
         sys.exit(1)
 

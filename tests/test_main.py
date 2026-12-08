@@ -302,7 +302,7 @@ class TestHaWebSocketClient:
                 },
             }
         )
-        asyncio.run(c.handle_message(msg))
+        c.handle_message(msg)
         c.channel_map["sensor.x"].update_entity.assert_called_once_with({"state": "500.0"})
 
     def test_handle_message_unknown_entity_noop(self):
@@ -321,18 +321,18 @@ class TestHaWebSocketClient:
                 },
             }
         )
-        asyncio.run(c.handle_message(msg))
+        c.handle_message(msg)
         svc.update_entity.assert_not_called()
 
     def test_handle_message_invalid_json_logs_error(self):
         c = self._make()
         # Should not raise
-        asyncio.run(c.handle_message("not json {{{"))
+        c.handle_message("not json {{{")
 
     def test_handle_message_non_event_returns(self):
         c = self._make(channel_map={"sensor.x": MagicMock()})
         msg = json.dumps({"type": "result", "result": []})
-        asyncio.run(c.handle_message(msg))
+        c.handle_message(msg)
         c.channel_map["sensor.x"].update_entity.assert_not_called()
 
     def test_set_connected_propagates_to_services(self):
@@ -793,7 +793,7 @@ def test_unavailable_channel_does_not_publish_zero():
             },
         }
     )
-    asyncio.run(client.handle_message(message))
+    client.handle_message(message)
     assert service._service["/Connected"] == 0
     assert service._service["/Ac/Power"] is None
     assert service._service["/Ac/L1/Power"] is None
@@ -1232,7 +1232,7 @@ def test_rest_reply_cannot_undo_event_received_during_request(submeter, event_st
     client = HaWebSocketClient("ws://ha", "token", {"sensor.a": service})
 
     async def overlapped_response(entity_id):
-        await client.handle_message(
+        client.handle_message(
             json.dumps(
                 {
                     "type": "event",
