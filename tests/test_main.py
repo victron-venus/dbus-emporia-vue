@@ -1,13 +1,16 @@
 """Tests for main.py orchestration — aiovelib + websockets + heartbeat are mocked."""
 
 import asyncio
+import contextlib
 import json
 import os
 import signal
 import subprocess
 import sys
 import textwrap
+import threading
 import types
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -43,9 +46,12 @@ def _stub_aiovelib():
             self.bus = bus
             self.name = name
             self.items = {}
+            disconnected = asyncio.Event()
+            bus.disconnect.side_effect = disconnected.set
+            bus.wait_for_disconnect = AsyncMock(side_effect=disconnected.wait)
 
         def add_item(self, item):
-            self.items[len(self.items)] = item
+            self.items[item.args[0]] = item.args[1]
 
         async def register(self):
             pass
@@ -69,6 +75,7 @@ def _stub_aiovelib():
     svc_mod.DoubleItem = _FakeItem
     svc_mod.IntegerItem = _FakeItem
     svc_mod.TextItem = _FakeItem
+    svc_mod.TextArrayItem = _FakeItem
 
     # Place under the project-local aiovelib/ dir
     proj_aiovelib = os.path.join(os.path.dirname(os.path.dirname(__file__)), "aiovelib")
@@ -125,6 +132,75 @@ class TestAcLoadService:
         assert svc._service["/Ac/L1/Power"] == 123.4
         assert svc._service["/Connected"] == 1
         assert svc._service["/Status"] == 0
+
+    @pytest.mark.parametrize("directions", [(), ("import",), ("export",), ("import", "export")])
+    def test_energy_samples_exist_only_for_configured_directions(self, directions):
+        svc = self._make()
+        channel = {"emporia_device_gid": 1, "emporia_channel": "1"}
+        for direction in directions:
+            channel[f"emporia_{direction}_channel"] = direction
+        svc.configure_emporia(channel)
+        expected = {"/Emporia/Energy/DaySample", "/Emporia/Energy/MonthSample"}
+        for direction in directions:
+            expected.update(
+                f"/Emporia/Energy/{direction.title()}/{period}Sample" for period in ("Day", "Month")
+            )
+        samples = {path for path in svc._service.items if path.endswith("Sample")}
+        assert samples == expected
+        assert all(svc._service[path] == '{"value":null,"timestamp":null}' for path in samples)
+
+    @pytest.mark.parametrize(
+        ("field", "path"),
+        [
+            ("energy_day", "/Emporia/Energy/Day"),
+            ("energy_month", "/Emporia/Energy/Month"),
+            ("energy_import_day", "/Emporia/Energy/Import/Day"),
+            ("energy_import_month", "/Emporia/Energy/Import/Month"),
+            ("energy_export_day", "/Emporia/Energy/Export/Day"),
+            ("energy_export_month", "/Emporia/Energy/Export/Month"),
+        ],
+    )
+    def test_energy_sample_preserves_pair_through_reset_clear_and_expiry(
+        self, monkeypatch, field, path
+    ):
+        from sources import EmporiaChannel
+
+        svc = self._make()
+        svc.configure_emporia(
+            {
+                "emporia_device_gid": 1,
+                "emporia_channel": "1",
+                "emporia_import_channel": "MainsFromGrid",
+                "emporia_export_channel": "MainsToGrid",
+            }
+        )
+        clock = {"wall": 1800000000, "monotonic": 100}
+        monkeypatch.setattr("sources.time.time", lambda: clock["wall"])
+        monkeypatch.setattr("sources.time.monotonic", lambda: clock["monotonic"])
+        channel = EmporiaChannel(
+            svc,
+            {"stale_after_seconds": 30, "day_interval_seconds": 60, "month_interval_seconds": 600},
+            energy_fields=svc.energy_fields,
+        )
+
+        def assert_pair(value, timestamp):
+            sample = svc._service[f"{path}Sample"]
+            assert json.loads(sample) == {"value": value, "timestamp": timestamp}
+            assert " " not in sample
+            assert svc._service[path] == value
+            assert svc._service[f"{path}Updated"] == timestamp
+
+        assert_pair(None, None)
+        for value in (12.5, 0, None, 3.25):
+            clock["wall"] += 1
+            clock["monotonic"] += 1
+            channel.update_energy(field, value, clock["wall"])
+            assert_pair(value, clock["wall"] if value is not None else None)
+
+        clock["monotonic"] += 2000
+        channel.refresh()
+        assert_pair(None, None)
+        assert svc._service["/Ac/Energy/Forward"] is None
 
     def test_set_connected_true(self):
         svc = self._make()
@@ -226,8 +302,8 @@ class TestHaWebSocketClient:
                 },
             }
         )
-        asyncio.run(c.handle_message(msg))
-        c.channel_map["sensor.x"].update_power.assert_called_once_with(500.0)
+        c.handle_message(msg)
+        c.channel_map["sensor.x"].update_entity.assert_called_once_with({"state": "500.0"})
 
     def test_handle_message_unknown_entity_noop(self):
         svc = MagicMock()
@@ -245,19 +321,19 @@ class TestHaWebSocketClient:
                 },
             }
         )
-        asyncio.run(c.handle_message(msg))
-        svc.update_power.assert_not_called()
+        c.handle_message(msg)
+        svc.update_entity.assert_not_called()
 
     def test_handle_message_invalid_json_logs_error(self):
         c = self._make()
         # Should not raise
-        asyncio.run(c.handle_message("not json {{{"))
+        c.handle_message("not json {{{")
 
     def test_handle_message_non_event_returns(self):
         c = self._make(channel_map={"sensor.x": MagicMock()})
         msg = json.dumps({"type": "result", "result": []})
-        asyncio.run(c.handle_message(msg))
-        c.channel_map["sensor.x"].update_power.assert_not_called()
+        c.handle_message(msg)
+        c.channel_map["sensor.x"].update_entity.assert_not_called()
 
     def test_set_connected_propagates_to_services(self):
         s1, s2 = MagicMock(), MagicMock()
@@ -330,7 +406,7 @@ class TestHaWebSocketClientConnect:
 
         asyncio.run(c.connect())
 
-        svc.update_power.assert_called_once_with(42.0)
+        svc.update_entity.assert_called_once_with({"entity_id": "sensor.x", "state": "42.0"})
         # Connection alone must not mark missing or unavailable sensors live.
         svc.set_connected.assert_not_called()
 
@@ -435,14 +511,17 @@ def test_main_no_channels_returns(caplog, tmp_path, monkeypatch):
     assert "No channels" in caplog.text
 
 
-def test_main_invalid_channel_skipped_and_continues(caplog, tmp_path, monkeypatch):
+@pytest.mark.parametrize("bad", [{"ha_entity_id": "sensor.bad"}, None, "bad", [], 3, True])
+@pytest.mark.parametrize("submeter_selection", [None, {"channel": "sensor.a"}])
+def test_main_invalid_channel_skipped_and_continues(
+    caplog, tmp_path, monkeypatch, bad, submeter_selection
+):
     """A malformed channel must not abort the loop; the valid one registers."""
     import main as main_mod
     from main import main
 
-    bad = {"ha_entity_id": "sensor.bad"}
     good = CHANNELS_CFG[0]
-    p = _write_config(tmp_path, channels=[bad, good])
+    p = _write_config(tmp_path, channels=[bad, good], submeter=submeter_selection)
 
     # Short-circuit the long-lived gather so main() returns after registration.
     async def fake_gather(*coros, return_exceptions=False):
@@ -505,6 +584,117 @@ def test_main_all_services_fail_returns(caplog, tmp_path, monkeypatch):
                 ALS.return_value.close = AsyncMock()
                 asyncio.run(main())
     assert "No services could be registered" in caplog.text
+
+
+@pytest.mark.parametrize("cleanup_fails", [False, True])
+@pytest.mark.parametrize("replacement_bus", [False, True])
+def test_failed_bus_connection_is_closed_before_next_channel(
+    monkeypatch, cleanup_fails, replacement_bus
+):
+    """Keep failed cleanup owned, and transfer the actual connected bus to the service."""
+    import main as app
+
+    async def exercise():
+        trace = []
+        owned, unowned = [], []
+        failed, good, connected = MagicMock(), MagicMock(), MagicMock()
+        if not replacement_bus:
+            connected = good
+
+        async def fail_connect():
+            trace.append("first-connect")
+            raise ConnectionError("synthetic connection failure")
+
+        def disconnect():
+            trace.append("first-disconnect")
+            if cleanup_fails and trace.count("first-disconnect") == 1:
+                raise RuntimeError("synthetic cleanup failure")
+
+        async def wait_closed():
+            trace.append("first-closed")
+
+        async def connect():
+            trace.append("second-connect")
+            return connected
+
+        failed.connect = AsyncMock(side_effect=fail_connect)
+        failed.disconnect.side_effect = disconnect
+        failed.wait_for_disconnect = AsyncMock(side_effect=wait_closed)
+        good.connect = AsyncMock(side_effect=connect)
+        service = MagicMock()
+        service.register = AsyncMock()
+        service.close = AsyncMock()
+        factory = MagicMock(return_value=service)
+        monkeypatch.setattr(app, "MessageBus", MagicMock(side_effect=[failed, good]))
+        monkeypatch.setattr(app, "AcLoadService", factory)
+
+        services = await app.register_services(CHANNELS_CFG, None, None, owned, unowned)
+        assert services == {"sensor.b": service}
+        assert owned == [service]
+        assert unowned == ([failed] if cleanup_fails else [])
+        factory.assert_called_once_with(connected, "com.victronenergy.acload.b", 72, "B", 0, None)
+        service.register.assert_awaited_once()
+        expected = ["first-connect", "first-disconnect"]
+        if not cleanup_fails:
+            expected.append("first-closed")
+        assert trace == [*expected, "second-connect"]
+        await app.close_dbus_resources(owned, unowned)
+        service.close.assert_awaited_once()
+        assert failed.disconnect.call_count == (2 if cleanup_fails else 1)
+        failed.wait_for_disconnect.assert_awaited_once()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("cancel_at", ["connect", "cleanup"])
+def test_connection_cancellation_preserves_outer_cleanup(monkeypatch, cancel_at):
+    """Cancellation stops registration and leaves its current bus available to the outer owner."""
+    import main as app
+
+    async def exercise():
+        entered = asyncio.Event()
+        owned, unowned, trace = [], [], []
+        bus = MagicMock()
+
+        async def connect():
+            trace.append("connect")
+            if cancel_at == "connect":
+                entered.set()
+                await asyncio.Event().wait()
+            raise ConnectionError("synthetic connection failure")
+
+        async def wait_closed():
+            trace.append("wait-closed")
+            if cancel_at == "cleanup" and trace.count("wait-closed") == 1:
+                entered.set()
+                await asyncio.Event().wait()
+
+        bus.connect = AsyncMock(side_effect=connect)
+        bus.wait_for_disconnect = AsyncMock(side_effect=wait_closed)
+        factory = MagicMock(return_value=bus)
+        monkeypatch.setattr(app, "MessageBus", factory)
+        monkeypatch.setattr(app, "AcLoadService", MagicMock())
+
+        async def run():
+            async with contextlib.AsyncExitStack() as stack:
+                stack.push_async_callback(app.close_dbus_resources, owned, unowned)
+                await app.register_services(CHANNELS_CFG, None, None, owned, unowned)
+
+        task = asyncio.create_task(run())
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert task.cancelling() == 1
+        assert owned == []
+        assert unowned == [bus]
+        factory.assert_called_once()
+        app.AcLoadService.assert_not_called()
+        assert bus.disconnect.call_count == (1 if cancel_at == "connect" else 2)
+        assert bus.wait_for_disconnect.await_count == bus.disconnect.call_count
+        assert not [item for item in asyncio.all_tasks() if item is not asyncio.current_task()]
+
+    asyncio.run(exercise())
 
 
 # ---------------------------------------------------------------------------
@@ -603,7 +793,7 @@ def test_unavailable_channel_does_not_publish_zero():
             },
         }
     )
-    asyncio.run(client.handle_message(message))
+    client.handle_message(message)
     assert service._service["/Connected"] == 0
     assert service._service["/Ac/Power"] is None
     assert service._service["/Ac/L1/Power"] is None
@@ -624,8 +814,9 @@ def test_network_failure_retries_without_exiting(monkeypatch, failure):
             raise asyncio.CancelledError
 
     monkeypatch.setattr("main.asyncio.sleep", wait_once)
+    operation = run_websocket_client(client)
     with pytest.raises(asyncio.CancelledError):
-        asyncio.run(run_websocket_client(client))
+        asyncio.run(operation)
     assert client.connect.await_count == 2
     assert client.disconnect.await_count == 2
     assert 1 <= waits[0] <= 1.1
@@ -662,10 +853,12 @@ def test_initial_snapshot_cannot_overwrite_a_newer_interleaved_event(
     event_state, event_time, snapshot_time, expected
 ):
     """HA timestamps resolve overlap without restoring stale or invalid values."""
-    from main import HaWebSocketClient  # pylint: disable=import-outside-toplevel
+    from main import AcLoadService, HaWebSocketClient  # pylint: disable=import-outside-toplevel
 
-    service = MagicMock()
-    client = HaWebSocketClient("ws://ha.invalid", "test", {"sensor.x": service})
+    service = AcLoadService(MagicMock(), "com.victronenergy.acload.x", 71, "X", 0)
+    client = HaWebSocketClient(
+        "ws://ha.invalid", "test", {"sensor.x": service}, stale_after_seconds=None
+    )
     event = {
         "type": "event",
         "event": {
@@ -688,15 +881,17 @@ def test_initial_snapshot_cannot_overwrite_a_newer_interleaved_event(
     client.websocket = AsyncMock()
     client.websocket.recv.side_effect = [json.dumps(event), json.dumps(result)]
     asyncio.run(client.fetch_initial_states())
-    assert service.update_power.call_args.args[0] == expected
+    assert service._service["/Ac/Power"] == expected
 
 
 def test_interleaved_event_is_retained_when_initial_snapshot_fails():
     """A failed initial query must not discard an already received zero value."""
-    from main import HaWebSocketClient  # pylint: disable=import-outside-toplevel
+    from main import AcLoadService, HaWebSocketClient  # pylint: disable=import-outside-toplevel
 
-    service = MagicMock()
-    client = HaWebSocketClient("ws://ha.invalid", "test", {"sensor.x": service})
+    service = AcLoadService(MagicMock(), "com.victronenergy.acload.x", 71, "X", 0)
+    client = HaWebSocketClient(
+        "ws://ha.invalid", "test", {"sensor.x": service}, stale_after_seconds=None
+    )
     client.websocket = AsyncMock()
     client.websocket.recv.side_effect = [
         json.dumps(
@@ -715,7 +910,8 @@ def test_interleaved_event_is_retained_when_initial_snapshot_fails():
         json.dumps({"id": 1, "type": "result", "success": False, "error": {"code": "test"}}),
     ]
     asyncio.run(client.fetch_initial_states())
-    service.update_power.assert_called_once_with(0.0)
+    assert service._service["/Ac/Power"] == 0.0
+    assert service._service["/Connected"] == 1
 
 
 @pytest.mark.parametrize("stop_signal", [signal.SIGTERM, signal.SIGINT])
@@ -794,8 +990,9 @@ def test_failed_service_release_still_disconnects_its_bus():
     bus = MagicMock()
     service = AcLoadService(bus, "com.victronenergy.acload.test", 71, "Test", 0)
     service._service.close = AsyncMock(side_effect=RuntimeError("release failed"))
+    operation = service.close()
     with pytest.raises(RuntimeError, match="release failed"):
-        asyncio.run(service.close())
+        asyncio.run(operation)
     bus.disconnect.assert_called_once()
 
 
@@ -812,9 +1009,679 @@ def test_timed_out_service_release_disconnects_bus_without_pending_tasks():
     service._service.close = never_releases
 
     async def check():
+        operation = service.close()
         with pytest.raises(TimeoutError):
-            await asyncio.wait_for(service.close(), timeout=0.01)
+            await asyncio.wait_for(operation, timeout=0.01)
         bus.disconnect.assert_called_once()
         assert not [task for task in asyncio.all_tasks() if task is not asyncio.current_task()]
 
     asyncio.run(check())
+
+
+def _submeter_state(power="-125", timestamp=1000, unit="W"):
+    return {
+        "entity_id": "sensor.a",
+        "state": power,
+        "attributes": {"unit_of_measurement": unit},
+        "last_reported": datetime.fromtimestamp(timestamp, UTC).isoformat(),
+    }
+
+
+@pytest.fixture
+def submeter(monkeypatch):
+    from main import AcLoadService
+
+    clock = types.SimpleNamespace(wall=1000.0, monotonic=50.0)
+    monkeypatch.setattr("main.time.time", lambda: clock.wall)
+    monkeypatch.setattr("main.time.monotonic", lambda: clock.monotonic)
+    service = AcLoadService(
+        MagicMock(),
+        "com.victronenergy.acload.a",
+        71,
+        "Main supply",
+        0,
+        {"channel": "sensor.a", "stale_after_seconds": 30.0},
+    )
+    return service, clock
+
+
+@pytest.mark.parametrize("selection", [None, {"channel": "sensor.b"}])
+def test_submeter_selection_is_optional_and_uses_configured_channel(selection):
+    from main import selected_submeter
+
+    config = {"channels": CHANNELS_CFG, "submeter": selection}
+    expected = {"channel": "sensor.b", "stale_after_seconds": 30.0} if selection else None
+    assert selected_submeter(config) == expected
+    assert selected_submeter({"channels": CHANNELS_CFG}) is None
+
+
+@pytest.mark.parametrize(
+    "selection,channels",
+    [
+        (True, CHANNELS_CFG),
+        ({"channel": "sensor.missing"}, CHANNELS_CFG),
+        ({"channel": 71}, CHANNELS_CFG),
+        ({"channel": "sensor.a"}, [CHANNELS_CFG[0], CHANNELS_CFG[0]]),
+        (
+            {"channel": "sensor.a"},
+            [dict(CHANNELS_CFG[0], service_name="com.victronenergy.grid.a")],
+        ),
+        *[
+            ({"channel": "sensor.a", "stale_after_seconds": age}, CHANNELS_CFG)
+            for age in (True, "30", 9, float("inf"), float("nan"))
+        ],
+    ],
+)
+def test_invalid_submeter_selection_rejected(selection, channels):
+    from main import selected_submeter
+
+    with pytest.raises(ValueError):
+        selected_submeter({"channels": channels, "submeter": selection})
+
+
+def test_selected_channel_exposes_standard_acload_profile(submeter):
+    from main import AcLoadService
+
+    service, _ = submeter
+    items = service._service.items
+    assert service.name == "com.victronenergy.acload.a"
+    assert items["/Role"] == "acload"
+    assert items["/AllowedRoles"] == ["acload"]
+    assert items["/Position"] == 0
+    assert items["/IsGenericEnergyMeter"] == 1
+    assert items["/NrOfPhases"] == 1
+    assert items["/Serial"] == "emporia:sensor.a"
+    assert items["/Source/EntityId"] == "sensor.a"
+    assert items["/RefreshTime"] == 5000
+    assert items["/Ac/Power"] is None
+    ordinary = AcLoadService(MagicMock(), "com.victronenergy.acload.b", 72, "B", 0)
+    assert "/Source/EntityId" not in ordinary._service.items
+    assert "/LastUpdate" not in ordinary._service.items
+
+
+@pytest.mark.parametrize(
+    "power,unit,expected", [("-125", "W", -125.0), ("0", "W", 0.0), ("1.2", "kW", 1200.0)]
+)
+def test_submeter_preserves_signed_watts_and_source_time(submeter, power, unit, expected):
+    service, _ = submeter
+    service.update_entity(_submeter_state(power, unit=unit))
+    assert service._service["/Ac/Power"] == expected
+    assert service._service["/Ac/L1/Power"] == expected
+    assert service._service["/LastUpdate"] == 1000.0
+    assert service._service["/Connected"] == 1
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        {},
+        _submeter_state("unavailable"),
+        _submeter_state("NaN"),
+        _submeter_state("inf"),
+        _submeter_state("1e308", unit="kW"),
+        _submeter_state(unit="kWh"),
+        _submeter_state(timestamp=969),
+        _submeter_state(timestamp=1006),
+    ],
+)
+def test_submeter_invalid_or_stale_reading_clears_previous_power(submeter, state):
+    service, clock = submeter
+    clock.wall = 960
+    service.update_entity(_submeter_state(timestamp=960))
+    assert service._service["/Connected"] == 1
+    clock.wall = 1000
+    service.update_entity(state)
+    assert service._service["/Ac/Power"] is None
+    assert service._service["/Ac/L1/Power"] is None
+    assert service._service["/LastUpdate"] is None
+    assert service._service["/Connected"] == 0
+
+
+def test_repeated_poll_does_not_make_an_old_source_sample_fresh(submeter):
+    service, clock = submeter
+    service.update_entity(_submeter_state())
+    clock.wall += 29
+    clock.monotonic += 29
+    service.update_entity(_submeter_state())
+    assert service._service["/Connected"] == 1
+    clock.wall += 1
+    clock.monotonic += 1
+    service.expire()
+    assert service._service["/Connected"] == 0
+    assert service._service["/Ac/Power"] is None
+
+
+def test_older_poll_cannot_undo_a_newer_unavailable_event(submeter):
+    service, clock = submeter
+    service.update_entity(_submeter_state(timestamp=995))
+    service.update_entity(_submeter_state("unavailable", timestamp=1000))
+    service.update_entity(_submeter_state(timestamp=998))
+    assert service._service["/Connected"] == 0
+    assert service._service["/Ac/Power"] is None
+    clock.wall += 2
+    service.update_entity(_submeter_state(timestamp=1002))
+    assert service._service["/Connected"] == 1
+
+
+def test_ha_disconnect_immediately_invalidates_selected_submeter(submeter):
+    service, _ = submeter
+    service.update_entity(_submeter_state())
+    service.set_connected(False)
+    assert service._service["/Connected"] == 0
+    assert service._service["/Ac/Power"] is None
+    assert service._service["/LastUpdate"] is None
+
+
+async def _one_refresh_cycle(client):
+    """Run the production loop once, including all awaited request lifetimes."""
+    with patch("main.asyncio.sleep", new=AsyncMock(side_effect=[None, asyncio.CancelledError])):
+        with pytest.raises(asyncio.CancelledError):
+            await client.refresh_channels()
+
+
+@pytest.mark.parametrize("result", [None, {}])
+def test_failed_refresh_invalidates_only_requested_channel(submeter, result):
+    from main import AcLoadService, HaWebSocketClient
+
+    service, clock = submeter
+    service.update_entity(_submeter_state())
+    ordinary = AcLoadService(MagicMock(), "com.victronenergy.acload.b", 72, "B", 0)
+    client = HaWebSocketClient("ws://ha", "token", {"sensor.a": service, "sensor.b": ordinary})
+    clock.wall += 16
+    clock.monotonic += 16
+    ordinary.update_entity(_submeter_state("200", timestamp=1016))
+    client.fetch_entity = AsyncMock(return_value=result)
+    asyncio.run(_one_refresh_cycle(client))
+    client.fetch_entity.assert_awaited_once_with("sensor.a")
+    assert service._service["/Connected"] == 0
+    assert ordinary._service["/Connected"] == 1
+    assert ordinary._service["/Ac/Power"] == 200
+
+
+def test_delayed_refresh_accepts_unchanged_power_and_new_source_timestamp(submeter):
+    from main import HaWebSocketClient
+
+    service, clock = submeter
+    service.update_entity(_submeter_state())
+    clock.wall += 16
+    clock.monotonic += 16
+    client = HaWebSocketClient("ws://ha", "token", {"sensor.a": service})
+
+    async def slow_response(entity_id):
+        assert entity_id == "sensor.a"
+        clock.wall += 6
+        clock.monotonic += 6
+        return _submeter_state(timestamp=1022)
+
+    client.fetch_entity = AsyncMock(side_effect=slow_response)
+    asyncio.run(_one_refresh_cycle(client))
+    client.fetch_entity.assert_awaited_once()
+    assert service._service["/LastUpdate"] == 1022
+    assert service._service["/Ac/Power"] == -125
+    assert service._service["/Connected"] == 1
+
+
+@pytest.mark.parametrize("event_state", ["500", "unavailable"])
+def test_rest_reply_cannot_undo_event_received_during_request(submeter, event_state):
+    from main import HaWebSocketClient
+
+    service, clock = submeter
+    service.update_entity(_submeter_state())
+    clock.wall += 16
+    clock.monotonic += 16
+    client = HaWebSocketClient("ws://ha", "token", {"sensor.a": service})
+
+    async def overlapped_response(entity_id):
+        client.handle_message(
+            json.dumps(
+                {
+                    "type": "event",
+                    "event": {
+                        "variables": {
+                            "trigger": {
+                                "entity_id": entity_id,
+                                "to_state": _submeter_state(event_state, timestamp=1016),
+                            }
+                        }
+                    },
+                }
+            )
+        )
+        return _submeter_state(timestamp=1015)
+
+    client.fetch_entity = overlapped_response
+    asyncio.run(_one_refresh_cycle(client))
+    assert service._service["/Ac/Power"] == (500 if event_state == "500" else None)
+
+
+def test_legacy_opt_out_skips_ordinary_refresh_but_keeps_submeter_policy(submeter):
+    from main import AcLoadService, HaWebSocketClient
+
+    service, _ = submeter
+    ordinary = AcLoadService(MagicMock(), "com.victronenergy.acload.b", 72, "B", 0)
+    client = HaWebSocketClient(
+        "ws://ha",
+        "token",
+        {"sensor.a": service, "sensor.b": ordinary},
+        stale_after_seconds=None,
+    )
+    ordinary.update_entity({"state": "42"})
+    client.fetch_entity = AsyncMock(return_value=_submeter_state())
+    asyncio.run(_one_refresh_cycle(client))
+    client.fetch_entity.assert_awaited_once_with("sensor.a")
+    assert ordinary._service["/Connected"] == 1
+    assert ordinary._service["/Ac/Power"] == 42
+
+
+def test_ordinary_channel_expires_source_age_and_revalidates_unchanged_value(submeter):
+    from main import AcLoadService, HaWebSocketClient
+
+    _, clock = submeter
+    service = AcLoadService(MagicMock(), "com.victronenergy.acload.b", 72, "B", 0)
+    client = HaWebSocketClient("ws://ha", "token", {"sensor.a": service})
+    service.update_entity(_submeter_state("0", timestamp=960))
+    assert service._service["/Connected"] == 0
+    service.update_entity(_submeter_state("0", timestamp=1000))
+    clock.wall += 16
+    clock.monotonic += 16
+    client.fetch_entity = AsyncMock(return_value=_submeter_state("0", timestamp=1016))
+    asyncio.run(_one_refresh_cycle(client))
+    assert service._service["/LastUpdate"] == 1016
+    clock.wall += 30
+    clock.monotonic += 30
+    service.expire()
+    assert service._service["/Connected"] == 0
+    assert service._service["/Ac/Power"] is None
+
+
+def test_repeated_timestamp_cannot_extend_monotonic_freshness_after_clock_rollback(submeter):
+    service, clock = submeter
+    service.update_entity(_submeter_state())
+    clock.monotonic += 25
+    clock.wall += 10  # Wall clock moved backwards relative to elapsed time.
+    service.update_entity(_submeter_state())
+    clock.monotonic += 5
+    service.expire()
+    assert service._service["/Connected"] == 0
+
+
+def test_expired_monotonic_sample_is_not_briefly_republished_after_clock_rollback(submeter):
+    service, clock = submeter
+    service.update_entity(_submeter_state())
+    clock.monotonic += 31
+    clock.wall += 10
+    service.update_entity(_submeter_state())
+    # No heartbeat/expire call is needed to keep an already expired sample off.
+    assert service._service["/Connected"] == 0
+    assert service._service["/Ac/Power"] is None
+
+
+def test_startup_snapshot_survives_more_than_fifty_interleaved_events():
+    from main import HaWebSocketClient
+
+    quiet, noisy = MagicMock(), MagicMock()
+    client = HaWebSocketClient("ws://ha", "token", {"sensor.a": quiet, "sensor.b": noisy})
+    event = {
+        "type": "event",
+        "event": {
+            "variables": {
+                "trigger": {
+                    "entity_id": "sensor.b",
+                    "to_state": {"state": "1"},
+                }
+            }
+        },
+    }
+    result = {
+        "id": 1,
+        "type": "result",
+        "success": True,
+        "result": [{"entity_id": "sensor.a", "state": "0"}],
+    }
+    client.websocket = AsyncMock()
+    client.websocket.recv.side_effect = [json.dumps(event)] * 60 + [json.dumps(result)]
+    asyncio.run(client.fetch_initial_states())
+    quiet.update_entity.assert_called_once_with(result["result"][0])
+    assert noisy.update_entity.call_count == 60
+
+
+@pytest.mark.parametrize(
+    "name,value",
+    [
+        ("ha_stale_after_seconds", True),
+        ("ha_stale_after_seconds", 9),
+        ("ha_stale_after_seconds", float("nan")),
+        ("ha_stale_after_seconds", "30"),
+        ("ha_request_timeout_seconds", None),
+        ("ha_request_timeout_seconds", 0),
+        ("ha_request_timeout_seconds", 31),
+        ("ha_request_timeout_seconds", float("inf")),
+    ],
+)
+def test_invalid_ha_policy_rejected(name, value):
+    from main import ha_settings
+
+    with pytest.raises(ValueError, match=name):
+        ha_settings({name: value})
+
+
+def test_ha_policy_defaults_and_explicit_legacy_opt_out():
+    from main import ha_settings
+
+    assert ha_settings({}) == {"stale_after_seconds": 30, "request_timeout_seconds": 10}
+    assert ha_settings({"ha_stale_after_seconds": None})["stale_after_seconds"] is None
+
+
+def test_rest_session_is_reused_and_requests_only_the_configured_entity(monkeypatch):
+    import requests
+
+    from main import HaWebSocketClient
+
+    session = MagicMock()
+    response = session.get.return_value.__enter__.return_value
+    response.status_code = 200
+    response.iter_content.return_value = [b'{"entity_id":"sensor.x","state":"0"}']
+    factory = MagicMock(return_value=session)
+    monkeypatch.setattr(requests, "Session", factory)
+    client = HaWebSocketClient("wss://ha/prefix/api/websocket", "token", {})
+
+    async def check():
+        for _ in range(2):
+            assert (await client.fetch_entity("sensor.x"))["state"] == "0"
+        await client.disconnect()
+
+    asyncio.run(check())
+    factory.assert_called_once()
+    assert session.get.call_count == 2
+    assert session.get.call_args.args[0] == "https://ha/prefix/api/states/sensor.x"
+    assert session.get.call_args.kwargs == {
+        "timeout": (10, 10),
+        "allow_redirects": False,
+        "stream": True,
+    }
+    session.close.assert_called_once()
+
+
+def test_cancelled_rest_request_is_drained_before_another_thread_can_start(monkeypatch):
+    import requests
+
+    from main import HaWebSocketClient
+
+    gate = threading.Event()
+    session = MagicMock()
+    response = session.get.return_value.__enter__.return_value
+    response.status_code = 200
+    response.iter_content.return_value = [b'{"entity_id":"sensor.x","state":"0"}']
+    monkeypatch.setattr(requests, "Session", lambda: session)
+    client = HaWebSocketClient("ws://ha", "token", {})
+
+    async def check():
+        started = asyncio.Event()
+        loop = asyncio.get_running_loop()
+
+        def blocked_get(*args, **kwargs):
+            loop.call_soon_threadsafe(started.set)
+            assert gate.wait(2)
+            return response
+
+        # The response is its own context manager for this blocking transport.
+        response.__enter__.return_value = response
+        session.get.side_effect = blocked_get
+        first = asyncio.create_task(client.fetch_entity("sensor.x"))
+        await asyncio.wait_for(started.wait(), 1)
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        await client.disconnect()
+        assert session.close.call_count == 0  # Never close active requests from another thread.
+        client._rest_closed = False  # The next WS connection reused this client.
+        second = asyncio.create_task(client.fetch_entity("sensor.x"))
+        await asyncio.sleep(0)
+        assert session.get.call_count == 1
+        gate.set()
+        assert (await asyncio.wait_for(second, 1))["state"] == "0"
+        assert session.get.call_count == 2
+        await client.disconnect()
+        session.close.assert_called_once()
+
+    try:
+        asyncio.run(check())
+    finally:
+        gate.set()
+
+
+def test_submeter_refresh_precedes_ordinary_channels_and_rechecks_freshness(submeter):
+    from main import AcLoadService, HaWebSocketClient
+
+    selected, clock = submeter
+    ordinary = AcLoadService(MagicMock(), "com.victronenergy.acload.b", 72, "B", 0)
+    client = HaWebSocketClient("ws://ha", "token", {"sensor.b": ordinary, "sensor.a": selected})
+
+    async def selected_reply(entity_id):
+        assert entity_id == "sensor.a"
+        # An ordinary sensor changed while the selected meter was fetched.
+        ordinary.update_entity(_submeter_state("200", timestamp=clock.wall))
+        return _submeter_state(timestamp=clock.wall)
+
+    client.fetch_entity = AsyncMock(side_effect=selected_reply)
+    asyncio.run(_one_refresh_cycle(client))
+    client.fetch_entity.assert_awaited_once_with("sensor.a")
+    assert selected._service["/Connected"] == 1
+    assert ordinary._service["/Ac/Power"] == 200
+
+
+def test_slow_ordinary_sweep_revalidates_submeter_between_requests(submeter):
+    from main import AcLoadService, HaWebSocketClient
+
+    selected, clock = submeter
+    ordinary = {
+        key: AcLoadService(MagicMock(), f"com.victronenergy.acload.{key}", index, key, 0)
+        for index, key in enumerate(("b", "c"), 72)
+    }
+    client = HaWebSocketClient("ws://ha", "token", {**ordinary, "a": selected})
+    calls = []
+
+    async def reply(entity_id):
+        calls.append(entity_id)
+        if entity_id != "a":
+            clock.monotonic += 16
+            clock.wall += 16
+        return _submeter_state(timestamp=clock.wall)
+
+    client.fetch_entity = reply
+    asyncio.run(_one_refresh_cycle(client))
+    assert calls == ["a", "b", "a", "c"]
+    assert selected._service["/LastUpdate"] == 1016
+
+
+@pytest.mark.parametrize(
+    "status,payload",
+    [
+        (404, b"{}"),
+        (302, b"{}"),
+        (200, b"not JSON"),
+        (200, b'{"entity_id":"sensor.other","state":"1"}'),
+        (200, b"x" * 262145),
+    ],
+    ids=["missing", "redirect", "invalid-json", "wrong-entity", "oversized"],
+)
+def test_rest_rejects_missing_redirected_malformed_or_oversized_states(
+    monkeypatch, status, payload
+):
+    import requests
+
+    from main import HaWebSocketClient
+
+    session = MagicMock()
+    response = session.get.return_value.__enter__.return_value
+    response.status_code = status
+    response.iter_content.return_value = [payload]
+    monkeypatch.setattr(requests, "Session", lambda: session)
+    client = HaWebSocketClient("ws://ha", "token", {})
+
+    async def check():
+        assert await client.fetch_entity("sensor.x") is None
+        await client.disconnect()
+
+    asyncio.run(check())
+    session.get.return_value.__exit__.assert_called_once()
+    session.close.assert_called_once()
+
+
+def test_shutdown_during_stalled_rest_request_exits_without_waiting_for_worker():
+    """A stuck synchronous transport cannot keep this process alive on shutdown."""
+    script = textwrap.dedent(
+        """
+        import asyncio, contextlib, threading
+        from unittest.mock import MagicMock, patch
+        from tests.test_main import _stub_aiovelib
+        _stub_aiovelib.__wrapped__()
+        from main import HaWebSocketClient
+
+        async def check():
+            started = asyncio.Event()
+            loop = asyncio.get_running_loop()
+            session = MagicMock()
+            def blocked_get(*args, **kwargs):
+                loop.call_soon_threadsafe(started.set)
+                threading.Event().wait()
+            session.get.side_effect = blocked_get
+            with patch('requests.Session', return_value=session):
+                client = HaWebSocketClient('ws://unused', 'dummy', {})
+                request = asyncio.create_task(client.fetch_entity('sensor.x'))
+                await asyncio.wait_for(started.wait(), 1)
+                request.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await request
+                await client.disconnect()
+                assert session.close.call_count == 0
+        asyncio.run(check())
+        print('CLEAN_SHUTDOWN_WITH_STALLED_REST')
+        """
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=os.path.dirname(os.path.dirname(__file__)),
+        capture_output=True,
+        text=True,
+        timeout=4,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "CLEAN_SHUTDOWN_WITH_STALLED_REST" in result.stdout
+    assert "Traceback" not in result.stderr
+
+
+def test_direct_mode_never_constructs_ha_client(tmp_path, monkeypatch):
+    import emporia
+    import main as app
+    from sources import Measurement
+
+    cfg = [
+        {
+            **CHANNELS_CFG[0],
+            "id": "circuit",
+            "emporia_device_gid": 1,
+            "emporia_channel": "1",
+            "emporia_import_channel": "MainsFromGrid",
+        }
+    ]
+    cfg[0].pop("ha_entity_id")
+    _write_config(
+        tmp_path,
+        source="emporia",
+        emporia={},
+        channels=cfg,
+        ha_token="",
+        submeter={"channel": "circuit", "stale_after_seconds": 30},
+    )
+    monkeypatch.setattr(app, "_here", str(tmp_path))
+    monkeypatch.setattr(app, "write_heartbeat", lambda: None)
+    monkeypatch.setattr(
+        app, "HaWebSocketClient", MagicMock(side_effect=AssertionError("HA started"))
+    )
+    monkeypatch.setattr(
+        app,
+        "MessageBus",
+        MagicMock(return_value=MagicMock(connect=AsyncMock(return_value=MagicMock()))),
+    )
+    original_service, services = app.AcLoadService, []
+
+    def service(*args):
+        instance = original_service(*args)
+        services.append(instance)
+        return instance
+
+    monkeypatch.setattr(app, "AcLoadService", service)
+
+    async def exercise():
+        ready = asyncio.Event()
+
+        class Client:
+            def __init__(self, config, channels, publish, unavailable, publish_energy):
+                assert channels[0]["id"] == "circuit"
+                assert config["token_file"] == str(tmp_path / "emporia-tokens.json")
+                self.publish, self.unavailable, self.energy = publish, unavailable, publish_energy
+
+            async def run(self):
+                now = app.time.time()
+                self.publish({"circuit": Measurement(-125, now)})
+                self.energy(
+                    {"circuit": {"energy_day": 3, "energy_import_day": 4, "timestamp": now}}
+                )
+                ready.set()
+                await asyncio.Event().wait()
+
+        monkeypatch.setattr(emporia, "EmporiaClient", Client)
+        task = asyncio.create_task(app.main())
+        await asyncio.wait_for(ready.wait(), 2)
+        try:
+            items = services[0]._service.items
+            assert items["/Ac/Power"] == -125
+            assert items["/Connected"] == 1
+            assert items["/Source/Type"] == "emporia"
+            assert items["/Emporia/Energy/Day"] == 3
+            assert items["/Emporia/Energy/Import/Day"] == 4
+            assert items["/Ac/Energy/Forward"] is None
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+    asyncio.run(exercise())
+    app.HaWebSocketClient.assert_not_called()
+    services[0]._bus.disconnect.assert_called_once()
+
+
+def test_ha_mode_never_constructs_emporia_client(tmp_path, monkeypatch):
+    import emporia
+    import main as app
+
+    _write_config(tmp_path, source="home_assistant", emporia={"credentials_file": "unused"})
+    monkeypatch.setattr(app, "_here", str(tmp_path))
+    monkeypatch.setattr(app, "write_heartbeat", lambda: None)
+    monkeypatch.setattr(
+        app,
+        "MessageBus",
+        MagicMock(return_value=MagicMock(connect=AsyncMock(return_value=MagicMock()))),
+    )
+    cloud = MagicMock(side_effect=AssertionError("Emporia started"))
+    monkeypatch.setattr(emporia, "EmporiaClient", cloud)
+
+    async def exercise():
+        ready = asyncio.Event()
+
+        async def ha_client(client):
+            assert set(client.channel_map) == {"sensor.a", "sensor.b"}
+            ready.set()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(app, "run_websocket_client", ha_client)
+        task = asyncio.create_task(app.main())
+        await asyncio.wait_for(ready.wait(), 2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(exercise())
+    cloud.assert_not_called()

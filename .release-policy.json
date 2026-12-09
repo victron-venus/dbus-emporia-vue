@@ -2,7 +2,8 @@
   "validation_workflows": [
     "python-ci.yml",
     "release-security.yml",
-    "codeql.yml"
+    "codeql.yml",
+    "dependency-review.yml"
   ],
   "artifact_pattern": "release-assets*",
   "local_checks": [
@@ -35,6 +36,33 @@
         "member": "dbus-emporia-vue/version"
       }
     ],
-    "toolkit_revision": "5671b9a05817576a8ae6bd69cacfb3202c60ad0a"
+    "toolkit_revision": "d55d9899310c9fb068fbdb36cdc42cc3f539d41c",
+    "required_build_receipts": [
+      "release-inputs-package.json",
+      "release-inputs-signature.json"
+    ]
+  },
+  "single_entry_ci": true,
+  "validation_oidc_workflows": [
+    "python-ci.yml"
+  ],
+  "release_notes": "CHANGELOG.md",
+  "toolkit_revision": "d55d9899310c9fb068fbdb36cdc42cc3f539d41c",
+  "sign_releases": true,
+  "fuzzing": {
+    "toolkit_ref": "815827a27674ca813f66757fbdba2ac60e729e26"
+  },
+  "change_scope": {
+    "documentation_paths": [
+      "GOVERNANCE.md",
+      "ROADMAP.md"
+    ],
+    "required_paths": [
+      "CHANGELOG.md"
+    ],
+    "always_validate_workflows": [
+      "release-security.yml",
+      "codeql.yml"
+    ]
   }
 }
