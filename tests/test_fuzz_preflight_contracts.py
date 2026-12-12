@@ -268,9 +268,11 @@ class FuzzSafetyContracts(unittest.TestCase):
             path = root / fuzz.REPORT
             path.write_text(json.dumps(report))
             fuzz.verify_report(root, root, "owner/repo", "a" * 40, 42, 2)
+            # An earlier attempt of the same run still qualifies a failed-only
+            # rerun, so the rejected case is an attempt later than this run's.
             for key, value in (
                 ("source_sha", "b" * 40),
-                ("run_attempt", 1),
+                ("run_attempt", 3),
                 ("targets", []),
                 ("targets", [{"name": "parse", "seconds": 60, "exit_code": False}]),
                 ("status", "failed"),
