@@ -37,7 +37,7 @@
         "member": "dbus-emporia-vue/version"
       }
     ],
-    "toolkit_revision": "59fdf8a865dfc33eaf571af26979277158581edf",
+    "toolkit_revision": "902cb30b2def41ea143b20e6fcfedb84b2eece69",
     "required_build_receipts": [
       "release-inputs-package.json",
       "release-inputs-signature.json"
@@ -51,7 +51,7 @@
   "toolkit_revision": "2b680c5f7d42780049ee38af90c0e955b6fe0f45",
   "sign_releases": true,
   "fuzzing": {
-    "toolkit_ref": "59fdf8a865dfc33eaf571af26979277158581edf"
+    "toolkit_ref": "902cb30b2def41ea143b20e6fcfedb84b2eece69"
   },
   "change_scope": {
     "documentation_paths": [
