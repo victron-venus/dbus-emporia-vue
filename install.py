@@ -19,7 +19,6 @@ PAYLOAD = (
     "aiovelib/UPSTREAM.md",
     "aiovelib/aiovelib/__init__.py",
     "aiovelib/aiovelib/client.py",
-    "aiovelib/aiovelib/localsettings.py",
     "aiovelib/aiovelib/service.py",
     "config.json.example",
     "docs/configuration.md",
