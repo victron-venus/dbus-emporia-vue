@@ -15,6 +15,25 @@ denominator, exclusions and command. Independently executed release-contract tes
 can supply component evidence; the presence of tests is not proof of coverage.
 An application-only percentage must never be described as whole-project coverage.
 
+### The measured population after 2026-12-15
+
+The renderer writes 31 toolkit files into `scripts/`. They are release tooling,
+not shipped code - the native package declared in `.release-package.json` does not
+include `scripts/` - and each is tested in the toolkit repository, so
+`.coveragerc` omits them. The number above now counts maintained code: every root
+module, the three scripts this repository writes itself (`export_tariff`,
+`package_release`, `validate_scorecard_json`) and the bundled aiovelib.
+[tests/test_coverage_scope.py](../tests/test_coverage_scope.py) fails when a
+rendered file is measured or a repository file is omitted, so a re-render cannot
+move the denominator unseen. The 80% gate is unchanged: the population moved, the
+bar did not.
+
+`aiovelib/localsettings.py` left the shipped inventory on the same date. It
+arrived with the bundled library import and no revision in this history imports
+it, while the driver's configuration is `config.json`; it is not excluded from
+coverage, it is no longer shipped. No shipped Python module is omitted from the
+measurement.
+
 ## Measurement on 2026-10-12
 
 87.15% (5288 of 6068 statements), covering all 31 applicable Python source files, including modified local aiovelib; 937 tests passed with Python warnings treated as errors.
