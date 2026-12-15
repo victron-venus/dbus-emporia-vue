@@ -687,6 +687,9 @@ def test_pinned_auth_adapter_without_network(tmp_path, monkeypatch):
         cognito.token_type = "Bearer"
 
     monkeypatch.setattr(Cognito, "renew_access_token", refresh)
+    # pyemvue 0.19.2 fetches the Cognito JWKS before renewing; the adapter is the
+    # thing under test here, not the network.
+    monkeypatch.setattr("pyemvue.auth.get_jwks", lambda *args, **kwargs: {"keys": []})
     monkeypatch.setattr(Auth, "request", lambda *args: response({"devices": []}))
     path = tmp_path / "tokens.json"
     _write_private_json(
