@@ -12,6 +12,45 @@ omit =
     */.venv-ci/*
     */build/*
     */local_config.example.py
+    # Release toolkit this repository only vendors. Every file below is written
+    # into scripts/ by the toolkit renderer from the revision recorded in
+    # .release-policy.json, and is exercised by the toolkit's own suite where it
+    # is written; a change to one arrives by re-render, never by review here.
+    # Measuring the copies would make this repository's number follow another
+    # repository's test depth. tests/test_coverage_scope.py fails if this list
+    # and the rendered set disagree, so a new vendored file cannot enter the
+    # measurement again unseen.
+    */scripts/actionlint_compat.py
+    */scripts/apply_release_plan.py
+    */scripts/async_process.py
+    */scripts/build_release_signer.py
+    */scripts/change_scope.py
+    */scripts/check_base_reads.py
+    */scripts/fuzz_python_preflight.py
+    */scripts/install_release_gh.py
+    */scripts/merge_oci_archives.py
+    */scripts/prepare_version.py
+    */scripts/release.py
+    */scripts/release_container_labels.py
+    */scripts/release_control.py
+    */scripts/release_distribution.py
+    */scripts/release_fuzz.py
+    */scripts/release_provenance.py
+    */scripts/release_push_scope.py
+    */scripts/release_signing.py
+    */scripts/release_state.py
+    */scripts/release_validation.py
+    */scripts/release_version_adapter.py
+    */scripts/release_versioned.py
+    */scripts/runner_preflight.py
+    */scripts/stage_release_assets.py
+    */scripts/version_fixture.py
+    */scripts/version_plan.py
+    */scripts/version_receipt.py
+    */scripts/version_state.py
+    */scripts/workflow_contracts.py
+    */scripts/write_binary_build_metadata.py
+    */scripts/write_web_build_metadata.py
 
 [report]
 # Child tests use temporary working directories; keep the same scope on combine.
@@ -22,5 +61,36 @@ omit =
     */.venv-ci/*
     */build/*
     */local_config.example.py
+    */scripts/actionlint_compat.py
+    */scripts/apply_release_plan.py
+    */scripts/async_process.py
+    */scripts/build_release_signer.py
+    */scripts/change_scope.py
+    */scripts/check_base_reads.py
+    */scripts/fuzz_python_preflight.py
+    */scripts/install_release_gh.py
+    */scripts/merge_oci_archives.py
+    */scripts/prepare_version.py
+    */scripts/release.py
+    */scripts/release_container_labels.py
+    */scripts/release_control.py
+    */scripts/release_distribution.py
+    */scripts/release_fuzz.py
+    */scripts/release_provenance.py
+    */scripts/release_push_scope.py
+    */scripts/release_signing.py
+    */scripts/release_state.py
+    */scripts/release_validation.py
+    */scripts/release_version_adapter.py
+    */scripts/release_versioned.py
+    */scripts/runner_preflight.py
+    */scripts/stage_release_assets.py
+    */scripts/version_fixture.py
+    */scripts/version_plan.py
+    */scripts/version_receipt.py
+    */scripts/version_state.py
+    */scripts/workflow_contracts.py
+    */scripts/write_binary_build_metadata.py
+    */scripts/write_web_build_metadata.py
 show_missing = True
 fail_under = 80
