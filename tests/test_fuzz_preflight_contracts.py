@@ -1,8 +1,22 @@
+# Vendored release toolkit; change the toolkit source, then render again.
+# ruff: noqa
+# mypy: ignore-errors
+# pylint: skip-file
+# fmt: off
 """Exercise the vendored fuzz safety boundary in the consumer coverage suite.
 
 These consumer integration cases exercise the public toolkit contracts. Native
 Atheris replay remains in the deterministic preflight CI job; these tests verify
 that invalid evidence and unsafe inputs fail before any campaign can run.
+
+Rendered by the toolkit into `tests/test_fuzz_preflight_contracts.py`: change
+this contract in
+venus-os-ci-toolkit `templates/fuzz-contracts/test_fuzz_preflight_contracts.py.template`
+and render the tree again. The `.template` suffix keeps a copy of another
+repository's suite out of this project's own Python analysis, where it would be
+duplicate code by construction. A namespace wrapper is a property of the runner,
+not of this checkout, so every isolation case below drives the mode the runner
+reports instead of asking the host whether it has one.
 """
 
 import copy
@@ -50,6 +64,36 @@ def config():
     }
 
 
+def rc_dispatch(root):
+    """A manifest and an RC dispatch event, so a campaign case states only itself."""
+    (root / ".github").mkdir()
+    manifest = config()
+    manifest["setup"] = []
+    (root / fuzz.MANIFEST).write_text(json.dumps(manifest))
+    event = root / "event.json"
+    event.write_text(
+        json.dumps(
+            {
+                "inputs": {"channel": "rc"},
+                "repository": {
+                    "private": False,
+                    "full_name": "owner/repo",
+                    "default_branch": "main",
+                },
+            }
+        )
+    )
+    return {
+        "GITHUB_EVENT_PATH": str(event),
+        "GITHUB_EVENT_NAME": "workflow_dispatch",
+        "GITHUB_REF": "refs/heads/main",
+        "GITHUB_REPOSITORY": "owner/repo",
+        "GITHUB_SHA": "a" * 40,
+        "GITHUB_RUN_ID": "42",
+        "GITHUB_RUN_ATTEMPT": "1",
+    }
+
+
 class FuzzSafetyContracts(unittest.TestCase):
     def test_isolated_environment_retains_jdk_location_without_ambient_jvm_options(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -75,6 +119,7 @@ class FuzzSafetyContracts(unittest.TestCase):
             output = root / "run.log"
             with (
                 patch.dict(os.environ, environment),
+                patch.object(fuzz, "_ISOLATION", {"mode": "sudo"}),
                 patch.object(fuzz.subprocess, "Popen", side_effect=namespace_stub),
             ):
                 result, _ = fuzz.execute([sys.executable, "probe.py"], root, output, 20, True)
@@ -105,7 +150,10 @@ class FuzzSafetyContracts(unittest.TestCase):
 
             (root / "probe.py").write_text("import sys\nprint(sys.prefix)\n")
             output = root / "run.log"
-            with patch.object(fuzz.subprocess, "Popen", side_effect=namespace_stub):
+            with (
+                patch.object(fuzz, "_ISOLATION", {"mode": "sudo"}),
+                patch.object(fuzz.subprocess, "Popen", side_effect=namespace_stub),
+            ):
                 code, _ = fuzz.execute(
                     [".fuzz-venv/bin/python", "probe.py"],
                     root,
@@ -117,6 +165,40 @@ class FuzzSafetyContracts(unittest.TestCase):
             self.assertEqual(output.read_text().strip(), str(environment))
             self.assertIn("--net", commands[0])
             self.assertIn(f"--setuid={os.getuid()}", commands[0])
+
+    def test_a_host_without_a_namespace_records_it_and_refuses_release_evidence(self):
+        """An unisolated execution is named, and it can never become release evidence."""
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "probe.py").write_text("import sys\nprint(sys.prefix)\n")
+            output = root / "run.log"
+            launched = []
+            real_popen = subprocess.Popen
+
+            def unisolated_stub(command, **kwargs):
+                launched.append(command)
+                return real_popen(command, **kwargs)
+
+            with (
+                patch.object(fuzz, "_ISOLATION", {"mode": "none"}),
+                patch.object(fuzz.subprocess, "Popen", side_effect=unisolated_stub),
+            ):
+                code, _ = fuzz.execute([sys.executable, "probe.py"], root, output, 20, True)
+            self.assertEqual(code, 0)
+            self.assertNotIn("--net", launched[0])
+            self.assertNotIn("unshare", launched[0])
+            self.assertIn("without network isolation", output.read_text())
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            environment = rc_dispatch(root)
+            with (
+                patch.dict(os.environ, environment),
+                patch.object(fuzz, "_ISOLATION", {"mode": "none"}),
+                patch.object(fuzz, "run_target") as run_target,
+            ):
+                with self.assertRaisesRegex(ValueError, "require a network namespace"):
+                    fuzz.campaign(root, root / "release", "release")
+            run_target.assert_not_called()
 
     def test_reviewed_commands_are_bounded_literal_argv(self):
         """Only bounded literal tokens may reach the process launcher."""
@@ -399,9 +481,11 @@ class FuzzSafetyContracts(unittest.TestCase):
                 onerror(PermissionError("unreadable corpus"))
                 return iter(())
 
-            with patch.object(fuzz.os, "walk", side_effect=unreadable):
-                with self.assertRaisesRegex(PermissionError, "unreadable corpus"):
-                    fuzz.retain_corpus(source, root / "required", required=True)
+            with (
+                patch.object(fuzz.os, "walk", side_effect=unreadable),
+                self.assertRaisesRegex(PermissionError, "unreadable corpus"),
+            ):
+                fuzz.retain_corpus(source, root / "required", required=True)
 
     def test_required_corpus_rejects_missing_file_symlink_and_empty_sources(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -573,7 +657,10 @@ class FuzzSafetyContracts(unittest.TestCase):
     def test_nonpython_preflight_never_runs_campaign_setup(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            with patch.object(fuzz, "execute") as execute:
+            with (
+                patch.object(fuzz, "_ISOLATION", {"mode": "user"}),
+                patch.object(fuzz, "execute") as execute,
+            ):
                 evidence = fuzz.run_preflight(
                     root,
                     root / "preflight",
@@ -581,7 +668,10 @@ class FuzzSafetyContracts(unittest.TestCase):
                     setup=True,
                 )
             execute.assert_not_called()
-            self.assertEqual(evidence, {"python_targets": [], "commands": 0})
+            self.assertEqual(
+                evidence,
+                {"python_targets": [], "commands": 0, "network_isolation": "user"},
+            )
 
     def test_go_version_file_requires_a_confined_existing_regular_file(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -624,11 +714,11 @@ class FuzzSafetyContracts(unittest.TestCase):
             with self.subTest(log=log), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp)
 
-                def execute(command, _cwd, output, *_args):
+                def execute(command, _cwd, output, *_args, captured_log=log):
                     Path(command[command.index("--output") + 1]).write_text(
                         json.dumps({"target": "parse"})
                     )
-                    output.write_text(log)
+                    output.write_text(captured_log)
                     return 0, 0.0
 
                 target = {"name": "parse", "command": ["python", "harness.py"]}
