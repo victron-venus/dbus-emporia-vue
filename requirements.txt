@@ -1,5 +1,5 @@
 dbus-fast>=5.2.0
 websockets>=17.4
 requests
-pyemvue==0.19.2
+pyemvue==0.19.3
 boto3>=1.45.0,<1.46.0
