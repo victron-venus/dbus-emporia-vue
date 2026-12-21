@@ -1043,9 +1043,9 @@ pycparser==3.12 \
     --hash=sha256:a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e \
     --hash=sha256:f03387877eab82ce01bbdfd0ba7252ee55a90b1c708d5129e2ce915475cf1db6
     # via cffi
-pyemvue==0.19.2 \
-    --hash=sha256:c5e5f1e17dcf1bfd98a8e587cb530d2abd0bf946b3c652f2fff21e17b3590894 \
-    --hash=sha256:e74ea0a83539e6798394c6a22f6f6e47d71e98e494b7a0b60d959788fb999249
+pyemvue==0.19.3 \
+    --hash=sha256:5d77dad18c4bdb41c3e404120e7ef6281cc272fe1bd79a4256bfdf7d65d20c86 \
+    --hash=sha256:cc3bdf5287d7fe57a1cfca007208e0bde914f729b7479783b0f47062e9aca616
     # via -r requirements.txt
 pyjwt==2.15.1 \
     --hash=sha256:42d59d631f7768a1028a64c7ff581a9bf7519804daf91fc5b6c56e30eec5e193 \
