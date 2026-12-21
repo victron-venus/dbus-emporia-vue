@@ -37,7 +37,7 @@
         "member": "dbus-emporia-vue/version"
       }
     ],
-    "toolkit_revision": "e8b0536b182b59bd2fda23bfc835dbca098755fd",
+    "toolkit_revision": "e85d150a3c4fea8c1767a56246eacae02ef53baf",
     "required_build_receipts": [
       "release-inputs-package.json",
       "release-inputs-signature.json"
@@ -48,10 +48,10 @@
     "python-ci.yml"
   ],
   "release_notes": "CHANGELOG.md",
-  "toolkit_revision": "e8b0536b182b59bd2fda23bfc835dbca098755fd",
+  "toolkit_revision": "e85d150a3c4fea8c1767a56246eacae02ef53baf",
   "sign_releases": true,
   "fuzzing": {
-    "toolkit_ref": "e8b0536b182b59bd2fda23bfc835dbca098755fd"
+    "toolkit_ref": "e85d150a3c4fea8c1767a56246eacae02ef53baf"
   },
   "change_scope": {
     "documentation_paths": [
