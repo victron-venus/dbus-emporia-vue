@@ -25,6 +25,8 @@ omit =
     */scripts/async_process.py
     */scripts/build_release_signer.py
     */scripts/change_scope.py
+    */scripts/check_agent_config.py
+    */scripts/check_attribution.py
     */scripts/check_base_reads.py
     */scripts/check_locked_dependencies.py
     */scripts/fuzz_python_preflight.py
@@ -68,6 +70,8 @@ omit =
     */scripts/async_process.py
     */scripts/build_release_signer.py
     */scripts/change_scope.py
+    */scripts/check_agent_config.py
+    */scripts/check_attribution.py
     */scripts/check_base_reads.py
     */scripts/check_locked_dependencies.py
     */scripts/fuzz_python_preflight.py
