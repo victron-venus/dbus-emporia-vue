@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "source": "venus-os-ci-toolkit/scripts/install_release.py",
-  "revision": "d31a7e0297069e2ea8d7f8c0ebe445ab059fd471",
+  "revision": "1848c1ca0c4b2e3e02971b6cea2f77e5e82e8e17",
   "channel": "stable",
   "files": {
     ".githooks/commit-msg": "be8170622f15f3fac8f63f93bfb11ba07e69e7499dd8e55dcff05aec9c0828c7",
@@ -52,7 +52,7 @@
     ".github/workflow-tests/test_merger_transport_pairing.py": "f51486ca1fe2bba780294aa733baef2ec5663a854dfcdede40ebb79a9585bac2",
     ".github/workflow-tests/test_workflow_yaml_contracts.py": "28cf5d9aad6d6a2850b027b0e2e1ee0c773208265c3784e256ed648cee8e2928",
     ".github/workflows/quality-gate.yml": "1b70b2bace6db7d6059def9088d847408bc7fe87811503f809c1d4b73e96655e",
-    ".github/workflows/release-pipeline.yml": "13afbbfed8fc761c9d05b8c30e6525b4f53e3cf6493688e77d5a470afa6ec3fa",
+    ".github/workflows/release-pipeline.yml": "ba12287b6e199a897a4b47e5fb2bdd4c82693db0aef9ebd7100caaf343a14e9a",
     ".github/workflows/toolkit-drift.yml": "61cf33974b49e4890583695393371ab90285fa5073e45d8dd4bf12688336f8d9",
     ".gitignore": "cbb3a113b83e400c81ce02dc339ff43d967bc2f1bfa43c877bf6d2ba620d0c5b",
     ".sonarcloud.properties": "b10b847799cefbca002351b295fc4a166da9d58388e5a25b1c815c45e7bdf046",
@@ -69,7 +69,7 @@
     "scripts/agent-config-paths.txt": "c1872a95f672f1e1313664fc74beda33e5d59cfd5682b1eb8eaabe3df31fae82",
     "scripts/apply_release_plan.py": "f7e71528e2abf82f15a6d602f5b3e15d4b28674392ffaf9b0ecb53ce762f8ab8",
     "scripts/async_process.py": "38add2beeba6d2261546c107e8f24c6f7644874ecdebc94db4547088b1462b31",
-    "scripts/attribution-allowlist.txt": "84827f5236b352df692cc2e8793ea4625e5e5ad42cfb3b09abd03e06afa98669",
+    "scripts/attribution-allowlist.txt": "80587a64619e2123053fb0b74cb75aa56a0f0360b6b1db1cb6e16b0cc781406d",
     "scripts/build_release_signer.py": "ae51ebb6fb1f85534c3426dac362d6c9fb7fd9a8893793cdbab7153f1251f177",
     "scripts/change_scope.py": "bbe924d8a807a0bfb0c8560b81c7664571568a6ee067fcad290821eef504ebc6",
     "scripts/check_agent_config.py": "45b95e337496046fd64a4d7254d500a08e20e4f7731335676b9bc3a6334048ed",
