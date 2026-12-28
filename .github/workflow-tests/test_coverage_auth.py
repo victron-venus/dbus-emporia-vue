@@ -8,7 +8,7 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
-ACTION = "codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5"
+ACTION = "codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32"
 
 
 def validate(policy, workflows):
