@@ -48,6 +48,7 @@ omit =
     */scripts/release_versioned.py
     */scripts/runner_preflight.py
     */scripts/stage_release_assets.py
+    */scripts/unevaluated_legs.py
     */scripts/version_fixture.py
     */scripts/version_plan.py
     */scripts/version_receipt.py
@@ -93,6 +94,7 @@ omit =
     */scripts/release_versioned.py
     */scripts/runner_preflight.py
     */scripts/stage_release_assets.py
+    */scripts/unevaluated_legs.py
     */scripts/version_fixture.py
     */scripts/version_plan.py
     */scripts/version_receipt.py
